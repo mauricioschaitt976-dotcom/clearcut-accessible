@@ -18,14 +18,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.novacut.editor.R
 import com.novacut.editor.ui.theme.ClearCutAccents
 import com.novacut.editor.ui.theme.ClearCutChromeIconButton
 import com.novacut.editor.ui.theme.LocalClearCutColors
@@ -89,9 +87,7 @@ fun MiniPlayerBar(
 
             ClearCutChromeIconButton(
                 icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = stringResource(
-                    if (isPlaying) R.string.editor_pause_cd else R.string.editor_play_cd
-                ),
+                contentDescription = if (isPlaying) "Pausar" else "Reproduzir",
                 onClick = onTogglePlayback,
                 containerColor = colors.panelHighest,
                 borderColor = ClearCutAccents.Rosewater.copy(alpha = 0.22f),
