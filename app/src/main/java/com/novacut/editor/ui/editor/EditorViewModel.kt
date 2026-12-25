@@ -1716,6 +1716,20 @@ class EditorViewModel @Inject constructor(
         setTool(EditorTool.NONE)
         clipEditingDelegate.addClipToTrack(uri, trackType)
     }
+
+    /**
+     * Accessible timeline: add a clip (background audio) covering exactly one
+     * part's range. See [ClipEditingDelegate.addClipAtRange].
+     */
+    fun addClipAtRange(
+        uri: Uri,
+        trackType: TrackType,
+        startMs: Long,
+        endMs: Long,
+        onResult: ((Boolean, Long) -> Unit)? = null
+    ) {
+        clipEditingDelegate.addClipAtRange(uri, trackType, startMs, endMs, onResult)
+    }
     fun addMediaSequence(items: List<SequenceMediaItem>) {
         if (items.isEmpty()) return
         setTool(EditorTool.NONE)
@@ -1843,6 +1857,34 @@ class EditorViewModel @Inject constructor(
             }
         }
     }
+    /**
+     * Accessible timeline: add a photo/image overlay covering exactly one
+     * part's range, through the same safe import as [addImageOverlay].
+     * [onResult] receives whether the overlay was added.
+     */
+    fun addImageOverlayInRange(
+        uri: Uri,
+        type: ImageOverlayType = ImageOverlayType.IMAGE,
+        startMs: Long,
+        endMs: Long,
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            when (val result = overlayAssetStore.importImageOverlay(uri, type)) {
+                is OverlayAssetImportResult.Imported -> {
+                    val added = overlayDelegate.addImageOverlay(
+                        result.uri, result.type, startMs, endMs
+                    )
+                    if (added) refreshMediaRelinkReports(openPanelOnProblems = false)
+                    onResult?.invoke(added)
+                }
+                is OverlayAssetImportResult.Rejected -> {
+                    showToast(result.userMessage, ToastSeverity.Warning)
+                    onResult?.invoke(false)
+                }
+            }
+        }
+    }
     fun updateImageOverlay(id: String, positionX: Float? = null, positionY: Float? = null, scale: Float? = null, rotation: Float? = null, opacity: Float? = null) = overlayDelegate.updateImageOverlay(id, positionX, positionY, scale, rotation, opacity)
     fun removeImageOverlay(id: String) = overlayDelegate.removeImageOverlay(id)
     fun addTimelineMarker(label: String = "", color: MarkerColor = MarkerColor.BLUE) = overlayDelegate.addTimelineMarker(label, color)
@@ -1903,8 +1945,81 @@ class EditorViewModel @Inject constructor(
     }
 
     // Playback
+
+    /**
+     * Accessible timeline: the part range currently playing on its own, so
+     * the panel can turn that part's button into Pause. Null when no part
+     * range is playing.
+     */
+    data class AccessibleRangePlayback(
+        val clipId: String?,
+        val startMs: Long,
+        val endMs: Long
+    )
+
+    private val _accessibleRangePlayback = MutableStateFlow<AccessibleRangePlayback?>(null)
+    val accessibleRangePlayback: StateFlow<AccessibleRangePlayback?> =
+        _accessibleRangePlayback.asStateFlow()
+    private var accessibleRangeJob: Job? = null
+
+    /**
+     * Play only [startMs]..[endMs] (one accessible-timeline part) and pause
+     * at the end of the range. Reuses the same playback coordinator path as
+     * [togglePlayback]; a watcher job pauses when the playhead reaches the
+     * range end, when playback stops for any other reason, or after a
+     * generous wall-clock deadline so it can never spin forever.
+     */
+    fun playTimelineRange(startMs: Long, endMs: Long, clipId: String? = null) {
+        if (endMs <= startMs) return
+        accessibleRangeJob?.cancel()
+        val restartSession = _playheadMs.value != startMs
+        seekTo(startMs)
+        _state.update { it.copy(isPlaybackRequested = true) }
+        // seekTo quantized the start to the project frame grid; play from
+        // exactly where the playhead landed.
+        playbackCoordinator.playFromTimelinePosition(_playheadMs.value, restartSession)
+        _accessibleRangePlayback.value = AccessibleRangePlayback(clipId, startMs, endMs)
+        accessibleRangeJob = viewModelScope.launch {
+            val deadlineMs = SystemClock.elapsedRealtime() + (endMs - startMs) + 10_000L
+            while (isActive) {
+                delay(50L)
+                if (!playbackCoordinator.isPlaybackRequested()) break
+                // Loop mode wrapping back to the top also counts as reaching
+                // the end of the part.
+                val wrappedPastEnd = startMs > 1000L && _playheadMs.value < startMs - 1000L
+                if (_playheadMs.value >= endMs - 30L || wrappedPastEnd) {
+                    playbackCoordinator.pause()
+                    _state.update { it.copy(isPlaying = false, isPlaybackRequested = false) }
+                    seekTo(endMs.coerceAtMost(_state.value.totalDurationMs))
+                    break
+                }
+                if (SystemClock.elapsedRealtime() > deadlineMs) {
+                    playbackCoordinator.pause()
+                    _state.update { it.copy(isPlaying = false, isPlaybackRequested = false) }
+                    break
+                }
+            }
+            _accessibleRangePlayback.value = null
+        }
+    }
+
+    /** Pause a part-range playback started by [playTimelineRange]. */
+    fun stopTimelineRangePlayback() {
+        accessibleRangeJob?.cancel()
+        accessibleRangeJob = null
+        _accessibleRangePlayback.value = null
+        if (playbackCoordinator.isPlaybackRequested()) {
+            playbackCoordinator.pause()
+            _state.update { it.copy(isPlaying = false, isPlaybackRequested = false) }
+        }
+    }
+
     fun togglePlayPause() = togglePlayback()
     fun togglePlayback() {
+        // Manual play/pause takes over from any part-range playback.
+        accessibleRangeJob?.cancel()
+        accessibleRangeJob = null
+        _accessibleRangePlayback.value = null
         if (playbackCoordinator.isPlaybackRequested() && !playbackCoordinator.isPlaybackEnded()) {
             playbackCoordinator.pause()
             _state.update { it.copy(isPlaying = false, isPlaybackRequested = false) }
@@ -7092,6 +7207,7 @@ class EditorViewModel @Inject constructor(
         super.onCleared()
         saveIndicatorJob?.cancel()
         toastJob?.cancel()
+        accessibleRangeJob?.cancel()
         playbackCoordinator.stop()
         aiToolsDelegate.cancelAiTool()
         documentCoordinator.stopAutoSave()

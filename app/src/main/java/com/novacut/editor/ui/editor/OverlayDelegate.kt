@@ -75,6 +75,34 @@ class OverlayDelegate(
         showToast(appContext.getString(R.string.overlay_sticker_added_toast))
     }
 
+    /**
+     * Accessible timeline: place an image overlay over an exact timeline
+     * range (one part/block) instead of "playhead + 5 seconds". The caller
+     * announces the result, so this variant shows no toast of its own.
+     * Returns false when the range is invalid and nothing was added.
+     */
+    fun addImageOverlay(
+        uri: Uri,
+        type: ImageOverlayType = ImageOverlayType.IMAGE,
+        startMs: Long,
+        endMs: Long
+    ): Boolean {
+        if (startMs < 0L || startMs >= endMs) {
+            showToast(appContext.getString(R.string.overlay_invalid_duration_toast))
+            return false
+        }
+        saveUndoState("Add image overlay")
+        val overlay = ImageOverlay(
+            sourceUri = uri,
+            startTimeMs = startMs,
+            endTimeMs = endMs,
+            type = type
+        )
+        stateFlow.update { it.copy(imageOverlays = it.imageOverlays + overlay) }
+        saveProject()
+        return true
+    }
+
     fun beginImageOverlayAdjust() {
         saveUndoState("Edit sticker")
     }

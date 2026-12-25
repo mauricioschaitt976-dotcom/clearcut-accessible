@@ -264,6 +264,7 @@ fun EditorScreen(
     var showRadialMenu by remember { mutableStateOf(false) }
     var radialMenuPosition by remember { mutableStateOf(Offset.Zero) }
     var isToolPanelExpanded by remember { mutableStateOf(false) }
+    var showAccessibleTimeline by remember { mutableStateOf(false) }
     var showCompositionGuides by remember { mutableStateOf(false) }
     var isTimelineEditGestureActive by remember { mutableStateOf(false) }
     var isImmersivePreview by rememberSaveable { mutableStateOf(false) }
@@ -1119,6 +1120,20 @@ fun EditorScreen(
                 Column(
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                // Accessible timeline in blocks: TalkBack-first alternative
+                // to the visual timeline canvas below.
+                Button(
+                    onClick = { showAccessibleTimeline = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.accessible_timeline_open_button),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
                 // Timeline — wraps its track stack between min/max bounds so
                 // the tool rail below stays snug against the timeline content.
                 if (shouldShowTimeline) {
@@ -1326,6 +1341,13 @@ fun EditorScreen(
             autoSaveTopPadding = autoSaveTopPadding,
             isTutorialOpen = isTutorialOpen
         )
+
+        if (showAccessibleTimeline) {
+            AccessibleTimelinePanel(
+                viewModel = viewModel,
+                onClose = { showAccessibleTimeline = false }
+            )
+        }
     }
     }
 }

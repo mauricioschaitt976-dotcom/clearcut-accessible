@@ -1,0 +1,774 @@
+package com.novacut.editor.ui.editor
+
+import android.content.Context
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.novacut.editor.R
+import com.novacut.editor.model.Clip
+import com.novacut.editor.model.Effect
+import com.novacut.editor.model.EffectCategory
+import com.novacut.editor.model.EffectType
+import com.novacut.editor.model.ImageOverlayType
+import com.novacut.editor.model.TextOverlay
+import com.novacut.editor.model.Track
+import com.novacut.editor.model.TrackType
+import com.novacut.editor.ui.theme.LocalClearCutColors
+import kotlin.math.roundToLong
+
+/**
+ * Accessible timeline in blocks ("linha do tempo acessível em blocos").
+ *
+ * A full-screen, TalkBack-first alternative to the visual timeline canvas:
+ * categories are buttons that open only their own options (nothing
+ * expandable), every clip is a big button ("Part 1, from 0 seconds to
+ * 5 seconds, lasts 5 seconds") with Play / add-one-second /
+ * remove-one-second buttons under it, and opening a part offers adding a
+ * photo, background audio, text, effects/filters, splitting it in the
+ * middle and undo — all through the existing editor model (tracks, clips,
+ * text/image overlays, effects), so preview and export respect the parts
+ * exactly like edits made on the visual timeline.
+ *
+ * No focus is ever forced onto a text title; status messages go through a
+ * polite live region.
+ */
+
+private enum class AccessibleTimelineScreen { CATEGORIES, PARTS, PART, TEXT, EFFECTS }
+
+private data class AccessiblePart(
+    val track: Track,
+    val clip: Clip,
+    val number: Int
+)
+
+private data class PendingPartRange(
+    val partNumber: Int,
+    val startMs: Long,
+    val endMs: Long
+)
+
+/** Spoken time in plain words, e.g. "5 seconds", "1 minute and 5 seconds". */
+internal fun formatAccessibleSpokenTime(context: Context, ms: Long): String {
+    if (ms in 1L..499L) return context.getString(R.string.accessible_time_less_than_second)
+    val totalSeconds = (ms.coerceAtLeast(0L) + 500L) / 1000L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    val parts = mutableListOf<String>()
+    if (hours > 0L) {
+        parts += context.getString(
+            if (hours == 1L) R.string.accessible_time_hour_one else R.string.accessible_time_hours,
+            hours
+        )
+    }
+    if (minutes > 0L) {
+        parts += context.getString(
+            if (minutes == 1L) R.string.accessible_time_minute_one else R.string.accessible_time_minutes,
+            minutes
+        )
+    }
+    if (seconds > 0L || parts.isEmpty()) {
+        parts += context.getString(
+            if (seconds == 1L) R.string.accessible_time_second_one else R.string.accessible_time_seconds,
+            seconds
+        )
+    }
+    return parts.joinToString(context.getString(R.string.accessible_time_join))
+}
+
+private fun categoryLabelRes(type: TrackType): Int = when (type) {
+    TrackType.VIDEO -> R.string.accessible_timeline_category_video
+    TrackType.AUDIO -> R.string.accessible_timeline_category_audio
+    TrackType.OVERLAY -> R.string.accessible_timeline_category_overlay
+    TrackType.TEXT -> R.string.accessible_timeline_category_text
+    TrackType.ADJUSTMENT -> R.string.accessible_timeline_category_adjustment
+}
+
+/** Localized spoken names for the colour/filter effects offered here. */
+private fun effectNameRes(type: EffectType): Int? = when (type) {
+    EffectType.BRIGHTNESS -> R.string.accessible_effect_brightness
+    EffectType.CONTRAST -> R.string.accessible_effect_contrast
+    EffectType.SATURATION -> R.string.accessible_effect_saturation
+    EffectType.TEMPERATURE -> R.string.accessible_effect_temperature
+    EffectType.TINT -> R.string.accessible_effect_tint
+    EffectType.EXPOSURE -> R.string.accessible_effect_exposure
+    EffectType.GAMMA -> R.string.accessible_effect_gamma
+    EffectType.HIGHLIGHTS -> R.string.accessible_effect_highlights
+    EffectType.SHADOWS -> R.string.accessible_effect_shadows
+    EffectType.VIBRANCE -> R.string.accessible_effect_vibrance
+    EffectType.GRAYSCALE -> R.string.accessible_effect_grayscale
+    EffectType.SEPIA -> R.string.accessible_effect_sepia
+    EffectType.INVERT -> R.string.accessible_effect_invert
+    EffectType.POSTERIZE -> R.string.accessible_effect_posterize
+    EffectType.VIGNETTE -> R.string.accessible_effect_vignette
+    EffectType.SHARPEN -> R.string.accessible_effect_sharpen
+    EffectType.FILM_GRAIN -> R.string.accessible_effect_film_grain
+    EffectType.VINTAGE -> R.string.accessible_effect_vintage
+    EffectType.COOL_TONE -> R.string.accessible_effect_cool_tone
+    EffectType.WARM_TONE -> R.string.accessible_effect_warm_tone
+    EffectType.CYBERPUNK -> R.string.accessible_effect_cyberpunk
+    EffectType.NOIR -> R.string.accessible_effect_noir
+    EffectType.VHS_RETRO -> R.string.accessible_effect_vhs_retro
+    EffectType.LIGHT_LEAK -> R.string.accessible_effect_light_leak
+    else -> null
+}
+
+@Composable
+private fun AccessibleBigButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    outlined: Boolean = false
+) {
+    if (outlined) {
+        OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+        ) {
+            Text(text = text, style = MaterialTheme.typography.titleMedium)
+        }
+    } else {
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+        ) {
+            Text(text = text, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+fun AccessibleTimelinePanel(
+    viewModel: EditorViewModel,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val semanticColors = LocalClearCutColors.current
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val rangePlayback by viewModel.accessibleRangePlayback.collectAsStateWithLifecycle()
+
+    var screen by remember { mutableStateOf(AccessibleTimelineScreen.CATEGORIES) }
+    var selectedCategory by remember { mutableStateOf<TrackType?>(null) }
+    var selectedClipId by remember { mutableStateOf<String?>(null) }
+    var selectedPartNumber by remember { mutableIntStateOf(1) }
+    var announcement by remember { mutableStateOf("") }
+    var textInput by remember { mutableStateOf("") }
+    var pendingImageRange by remember { mutableStateOf<PendingPartRange?>(null) }
+    var pendingAudioRange by remember { mutableStateOf<PendingPartRange?>(null) }
+
+    fun spoken(ms: Long): String = formatAccessibleSpokenTime(context, ms)
+
+    fun partLabel(part: AccessiblePart): String {
+        val clip = part.clip
+        val name = clip.name?.takeIf { it.isNotBlank() }
+        return if (name != null) {
+            context.getString(
+                R.string.accessible_timeline_part_button_named,
+                part.number, name,
+                spoken(clip.timelineStartMs), spoken(clip.timelineEndMs), spoken(clip.durationMs)
+            )
+        } else {
+            context.getString(
+                R.string.accessible_timeline_part_button,
+                part.number,
+                spoken(clip.timelineStartMs), spoken(clip.timelineEndMs), spoken(clip.durationMs)
+            )
+        }
+    }
+
+    fun partsOf(type: TrackType): List<AccessiblePart> =
+        state.tracks
+            .filter { it.type == type }
+            .flatMap { track -> track.clips.map { clip -> track to clip } }
+            .sortedWith(compareBy({ it.second.timelineStartMs }, { it.first.index }))
+            .mapIndexed { index, (track, clip) -> AccessiblePart(track, clip, index + 1) }
+
+    fun freshClip(clipId: String): Pair<Track, Clip>? =
+        state.tracks.firstNotNullOfOrNull { track ->
+            track.clips.firstOrNull { it.id == clipId }?.let { track to it }
+        }
+
+    fun goBack() {
+        when (screen) {
+            AccessibleTimelineScreen.CATEGORIES -> onClose()
+            AccessibleTimelineScreen.PARTS -> screen = AccessibleTimelineScreen.CATEGORIES
+            AccessibleTimelineScreen.PART -> screen = AccessibleTimelineScreen.PARTS
+            AccessibleTimelineScreen.TEXT,
+            AccessibleTimelineScreen.EFFECTS -> screen = AccessibleTimelineScreen.PART
+        }
+    }
+    BackHandler { goBack() }
+
+    val imageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val pending = pendingImageRange
+        pendingImageRange = null
+        if (uri != null && pending != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // The safe overlay import copies the image; a non-persistable
+                // grant is enough for that copy.
+            }
+            viewModel.addImageOverlayInRange(
+                uri, ImageOverlayType.IMAGE, pending.startMs, pending.endMs
+            ) { added ->
+                announcement = if (added) {
+                    context.getString(
+                        R.string.accessible_timeline_image_added,
+                        pending.partNumber, spoken(pending.startMs), spoken(pending.endMs)
+                    )
+                } else {
+                    context.getString(R.string.accessible_timeline_image_failed)
+                }
+            }
+        }
+    }
+
+    val audioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val pending = pendingAudioRange
+        pendingAudioRange = null
+        if (uri != null && pending != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // The clip references the picked file; if the grant cannot be
+                // persisted the existing missing-media flow will surface it.
+            }
+            viewModel.addClipAtRange(
+                uri, TrackType.AUDIO, pending.startMs, pending.endMs
+            ) { added, actualEndMs ->
+                announcement = when {
+                    !added -> context.getString(R.string.accessible_timeline_audio_failed)
+                    actualEndMs < pending.endMs -> context.getString(
+                        R.string.accessible_timeline_audio_added_shorter,
+                        pending.partNumber, spoken(actualEndMs)
+                    )
+                    else -> context.getString(
+                        R.string.accessible_timeline_audio_added,
+                        pending.partNumber, spoken(pending.startMs), spoken(pending.endMs)
+                    )
+                }
+            }
+        }
+    }
+
+    fun togglePlayPart(part: AccessiblePart) {
+        val clip = freshClip(part.clip.id)?.second ?: part.clip
+        if (rangePlayback?.clipId == clip.id) {
+            viewModel.stopTimelineRangePlayback()
+            announcement = context.getString(
+                R.string.accessible_timeline_paused_part, part.number
+            )
+        } else {
+            viewModel.playTimelineRange(clip.timelineStartMs, clip.timelineEndMs, clip.id)
+            announcement = context.getString(
+                R.string.accessible_timeline_playing_part,
+                part.number, spoken(clip.timelineStartMs), spoken(clip.timelineEndMs)
+            )
+        }
+    }
+
+    fun changePartLength(part: AccessiblePart, deltaSeconds: Long) {
+        val (track, clip) = freshClip(part.clip.id) ?: run {
+            announcement = context.getString(R.string.accessible_timeline_part_gone)
+            return
+        }
+        if (track.isLocked) {
+            announcement = context.getString(R.string.accessible_timeline_track_locked)
+            return
+        }
+        if (deltaSeconds > 0L && clip.trimEndMs >= clip.sourceDurationMs) {
+            announcement = context.getString(
+                R.string.accessible_timeline_trim_at_source_end, part.number
+            )
+            return
+        }
+        if (deltaSeconds < 0L && clip.durationMs <= 1000L) {
+            announcement = context.getString(
+                R.string.accessible_timeline_trim_minimum, part.number
+            )
+            return
+        }
+        // One timeline second is `speed` source seconds on a retimed clip.
+        val deltaTrimMs = (1000.0 * deltaSeconds * clip.speed).roundToLong()
+        val minTrimEndMs = clip.trimStartMs +
+            (1000.0 * clip.speed).roundToLong().coerceAtLeast(100L)
+        val targetTrimEndMs = (clip.trimEndMs + deltaTrimMs)
+            .coerceIn(minTrimEndMs.coerceAtMost(clip.sourceDurationMs), clip.sourceDurationMs)
+        if (targetTrimEndMs == clip.trimEndMs) {
+            announcement = context.getString(
+                if (deltaSeconds > 0L) {
+                    R.string.accessible_timeline_trim_at_source_end
+                } else {
+                    R.string.accessible_timeline_trim_minimum
+                },
+                part.number
+            )
+            return
+        }
+        viewModel.selectClip(clip.id, track.id)
+        viewModel.beginTrim()
+        viewModel.trimClip(clip.id, newTrimEndMs = targetTrimEndMs)
+        viewModel.endTrim()
+        val updated = viewModel.state.value.tracks
+            .flatMap { it.clips }
+            .firstOrNull { it.id == clip.id }
+        if (updated == null || updated.trimEndMs == clip.trimEndMs) {
+            // The existing trim planner also refuses to overlap the next part.
+            announcement = context.getString(
+                if (deltaSeconds > 0L) {
+                    R.string.accessible_timeline_trim_blocked_next
+                } else {
+                    R.string.accessible_timeline_trim_unchanged
+                },
+                part.number
+            )
+            return
+        }
+        viewModel.seekTo(updated.timelineStartMs)
+        announcement = context.getString(
+            R.string.accessible_timeline_trim_result,
+            part.number, spoken(updated.timelineEndMs), spoken(updated.durationMs)
+        )
+    }
+
+    fun undoLastChange() {
+        if (viewModel.state.value.undoStack.isEmpty()) {
+            announcement = context.getString(R.string.accessible_timeline_undo_none)
+        } else {
+            viewModel.undo()
+            announcement = context.getString(R.string.accessible_timeline_undo_done)
+        }
+    }
+
+    val categoryOrder = listOf(
+        TrackType.VIDEO, TrackType.AUDIO, TrackType.OVERLAY,
+        TrackType.TEXT, TrackType.ADJUSTMENT
+    )
+    val categoriesWithParts = categoryOrder.filter { type ->
+        state.tracks.any { it.type == type && it.clips.isNotEmpty() }
+    }
+    val selectedPart: AccessiblePart? = selectedClipId?.let { clipId ->
+        freshClip(clipId)?.let { (track, clip) ->
+            AccessiblePart(track, clip, selectedPartNumber)
+        }
+    }
+
+    val title = when (screen) {
+        AccessibleTimelineScreen.CATEGORIES ->
+            stringResource(R.string.accessible_timeline_title)
+        AccessibleTimelineScreen.PARTS -> selectedCategory?.let { type ->
+            stringResource(categoryLabelRes(type), partsOf(type).size)
+        } ?: stringResource(R.string.accessible_timeline_title)
+        AccessibleTimelineScreen.PART -> selectedPart?.let { partLabel(it) }
+            ?: stringResource(R.string.accessible_timeline_title)
+        AccessibleTimelineScreen.TEXT ->
+            stringResource(R.string.accessible_timeline_add_text)
+        AccessibleTimelineScreen.EFFECTS ->
+            stringResource(R.string.accessible_timeline_effects)
+    }
+
+    Surface(
+        color = semanticColors.background,
+        modifier = modifier.fillMaxSize()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
+            AccessibleBigButton(
+                text = stringResource(R.string.back),
+                onClick = { goBack() },
+                outlined = true
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = title,
+                color = semanticColors.text,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() }
+            )
+            Spacer(Modifier.height(8.dp))
+            // Polite live region: status is spoken without stealing focus.
+            Text(
+                text = announcement.ifEmpty { " " },
+                color = semanticColors.subtext,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 24.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            )
+            Spacer(Modifier.height(12.dp))
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (screen) {
+                    AccessibleTimelineScreen.CATEGORIES -> {
+                        if (categoriesWithParts.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.accessible_timeline_empty),
+                                color = semanticColors.text,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.accessible_timeline_intro),
+                                color = semanticColors.subtext,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            categoriesWithParts.forEach { type ->
+                                AccessibleBigButton(
+                                    text = stringResource(
+                                        categoryLabelRes(type), partsOf(type).size
+                                    ),
+                                    onClick = {
+                                        selectedCategory = type
+                                        screen = AccessibleTimelineScreen.PARTS
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    AccessibleTimelineScreen.PARTS -> {
+                        val type = selectedCategory
+                        val parts = type?.let { partsOf(it) }.orEmpty()
+                        if (parts.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.accessible_timeline_empty),
+                                color = semanticColors.text,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.accessible_timeline_parts_intro),
+                                color = semanticColors.subtext,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            parts.forEach { part ->
+                                AccessibleBigButton(
+                                    text = partLabel(part),
+                                    onClick = {
+                                        selectedClipId = part.clip.id
+                                        selectedPartNumber = part.number
+                                        viewModel.selectClip(part.clip.id, part.track.id)
+                                        screen = AccessibleTimelineScreen.PART
+                                    }
+                                )
+                                AccessibleBigButton(
+                                    text = stringResource(
+                                        if (rangePlayback?.clipId == part.clip.id) {
+                                            R.string.accessible_timeline_pause_part
+                                        } else {
+                                            R.string.accessible_timeline_play_part
+                                        },
+                                        part.number
+                                    ),
+                                    onClick = { togglePlayPart(part) },
+                                    outlined = true
+                                )
+                                AccessibleBigButton(
+                                    text = stringResource(
+                                        R.string.accessible_timeline_add_second, part.number
+                                    ),
+                                    onClick = { changePartLength(part, deltaSeconds = 1L) },
+                                    outlined = true
+                                )
+                                AccessibleBigButton(
+                                    text = stringResource(
+                                        R.string.accessible_timeline_remove_second, part.number
+                                    ),
+                                    onClick = { changePartLength(part, deltaSeconds = -1L) },
+                                    outlined = true
+                                )
+                                Spacer(Modifier.height(12.dp))
+                            }
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_timeline_undo),
+                                onClick = { undoLastChange() },
+                                outlined = true
+                            )
+                        }
+                    }
+
+                    AccessibleTimelineScreen.PART -> {
+                        val part = selectedPart
+                        if (part == null) {
+                            Text(
+                                text = stringResource(R.string.accessible_timeline_part_gone),
+                                color = semanticColors.text,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.accessible_timeline_part_intro),
+                                color = semanticColors.subtext,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    if (rangePlayback?.clipId == part.clip.id) {
+                                        R.string.accessible_timeline_pause_part
+                                    } else {
+                                        R.string.accessible_timeline_play_part
+                                    },
+                                    part.number
+                                ),
+                                onClick = { togglePlayPart(part) }
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    R.string.accessible_timeline_add_second, part.number
+                                ),
+                                onClick = { changePartLength(part, deltaSeconds = 1L) },
+                                outlined = true
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    R.string.accessible_timeline_remove_second, part.number
+                                ),
+                                onClick = { changePartLength(part, deltaSeconds = -1L) },
+                                outlined = true
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_timeline_add_image),
+                                onClick = {
+                                    val clip = freshClip(part.clip.id)?.second ?: part.clip
+                                    pendingImageRange = PendingPartRange(
+                                        part.number, clip.timelineStartMs, clip.timelineEndMs
+                                    )
+                                    imageLauncher.launch(arrayOf("image/*"))
+                                }
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_timeline_add_audio),
+                                onClick = {
+                                    val clip = freshClip(part.clip.id)?.second ?: part.clip
+                                    pendingAudioRange = PendingPartRange(
+                                        part.number, clip.timelineStartMs, clip.timelineEndMs
+                                    )
+                                    audioLauncher.launch(arrayOf("audio/*"))
+                                }
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_timeline_add_text),
+                                onClick = {
+                                    textInput = ""
+                                    screen = AccessibleTimelineScreen.TEXT
+                                }
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_timeline_effects),
+                                onClick = { screen = AccessibleTimelineScreen.EFFECTS }
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_timeline_split_middle),
+                                onClick = {
+                                    val location = freshClip(part.clip.id)
+                                    if (location == null) {
+                                        announcement = context.getString(
+                                            R.string.accessible_timeline_part_gone
+                                        )
+                                    } else if (location.second.durationMs < 2000L) {
+                                        announcement = context.getString(
+                                            R.string.accessible_timeline_split_failed
+                                        )
+                                    } else {
+                                        val (track, clip) = location
+                                        val clipCountBefore = viewModel.state.value.tracks
+                                            .sumOf { it.clips.size }
+                                        viewModel.selectClip(clip.id, track.id)
+                                        viewModel.seekTo(
+                                            clip.timelineStartMs + clip.durationMs / 2L
+                                        )
+                                        viewModel.splitClipAtPlayhead()
+                                        val clipCountAfter = viewModel.state.value.tracks
+                                            .sumOf { it.clips.size }
+                                        announcement = context.getString(
+                                            if (clipCountAfter > clipCountBefore) {
+                                                R.string.accessible_timeline_split_done
+                                            } else {
+                                                R.string.accessible_timeline_split_failed
+                                            },
+                                            part.number
+                                        )
+                                    }
+                                }
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_timeline_undo),
+                                onClick = { undoLastChange() },
+                                outlined = true
+                            )
+                        }
+                    }
+
+                    AccessibleTimelineScreen.TEXT -> {
+                        val part = selectedPart
+                        if (part == null) {
+                            Text(
+                                text = stringResource(R.string.accessible_timeline_part_gone),
+                                color = semanticColors.text,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = textInput,
+                                onValueChange = { textInput = it },
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            R.string.accessible_timeline_text_field_label
+                                        )
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_timeline_text_confirm),
+                                enabled = textInput.isNotBlank(),
+                                onClick = {
+                                    val clip = freshClip(part.clip.id)?.second ?: part.clip
+                                    viewModel.addTextOverlay(
+                                        TextOverlay(
+                                            text = textInput.trim(),
+                                            startTimeMs = clip.timelineStartMs,
+                                            endTimeMs = clip.timelineEndMs
+                                        )
+                                    )
+                                    announcement = context.getString(
+                                        R.string.accessible_timeline_text_added,
+                                        part.number,
+                                        spoken(clip.timelineStartMs),
+                                        spoken(clip.timelineEndMs)
+                                    )
+                                    textInput = ""
+                                    screen = AccessibleTimelineScreen.PART
+                                }
+                            )
+                        }
+                    }
+
+                    AccessibleTimelineScreen.EFFECTS -> {
+                        val part = selectedPart
+                        if (part == null) {
+                            Text(
+                                text = stringResource(R.string.accessible_timeline_part_gone),
+                                color = semanticColors.text,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.accessible_timeline_effects_intro),
+                                color = semanticColors.subtext,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            genericAddableEffectTypes
+                                .filter {
+                                    it.category == EffectCategory.COLOR ||
+                                        it.category == EffectCategory.FILTER
+                                }
+                                .forEach { effectType ->
+                                    val applied = part.clip.effects
+                                        .firstOrNull { it.type == effectType }
+                                    val effectName = effectNameRes(effectType)
+                                        ?.let { stringResource(it) }
+                                        ?: effectType.displayName
+                                    AccessibleBigButton(
+                                        text = stringResource(
+                                            if (applied != null) {
+                                                R.string.accessible_timeline_effect_remove
+                                            } else {
+                                                R.string.accessible_timeline_effect_apply
+                                            },
+                                            effectName, part.number
+                                        ),
+                                        outlined = applied == null,
+                                        onClick = {
+                                            if (applied != null) {
+                                                viewModel.removeEffect(part.clip.id, applied.id)
+                                                announcement = context.getString(
+                                                    R.string.accessible_timeline_effect_removed,
+                                                    effectName, part.number
+                                                )
+                                            } else {
+                                                viewModel.addEffect(
+                                                    part.clip.id,
+                                                    Effect(
+                                                        type = effectType,
+                                                        params = EffectType
+                                                            .defaultParams(effectType)
+                                                    )
+                                                )
+                                                announcement = context.getString(
+                                                    R.string.accessible_timeline_effect_applied,
+                                                    effectName, part.number
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

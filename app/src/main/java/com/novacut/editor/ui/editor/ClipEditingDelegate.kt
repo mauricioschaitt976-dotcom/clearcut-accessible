@@ -133,6 +133,93 @@ class ClipEditingDelegate(
     }
 
     /**
+     * Accessible timeline: place a clip (background audio for one part) at an
+     * exact timeline range instead of appending it at the end of a track.
+     * The clip starts at [startMs] and is trimmed to end at [endMs]; when the
+     * source file is shorter than the range, the clip simply ends earlier.
+     * It goes on the first track of [trackType] with no overlap in the range,
+     * or on a new track when every existing one is busy there.
+     * [onResult] receives (added, actualTimelineEndMs) on the main thread.
+     */
+    fun addClipAtRange(
+        uri: Uri,
+        trackType: TrackType,
+        startMs: Long,
+        endMs: Long,
+        onResult: ((Boolean, Long) -> Unit)? = null
+    ) {
+        if (startMs < 0L || startMs >= endMs) {
+            onResult?.invoke(false, startMs)
+            return
+        }
+        scope.launch {
+            val mediaInfo = try {
+                readMediaInfo(uri)
+            } catch (e: Exception) {
+                AppLog.e("ClipEditingDelegate", "Could not read media", e)
+                showToast(text(R.string.editor_media_read_failed_toast))
+                onResult?.invoke(false, startMs)
+                return@launch
+            }
+            val usable = when (trackType) {
+                TrackType.AUDIO -> mediaInfo.hasAudioTrack
+                TrackType.VIDEO, TrackType.OVERLAY -> mediaInfo.hasVisualTrack
+                else -> false
+            }
+            if (mediaInfo.durationMs <= 0L || !usable) {
+                showToast(text(R.string.editor_media_read_failed_toast))
+                onResult?.invoke(false, startMs)
+                return@launch
+            }
+
+            val clipId = UUID.randomUUID().toString()
+            val trimEndMs = minOf(mediaInfo.durationMs, endMs - startMs)
+            val clip = Clip(
+                id = clipId,
+                sourceUri = uri,
+                sourceDurationMs = mediaInfo.durationMs,
+                timelineStartMs = startMs,
+                trimStartMs = 0L,
+                trimEndMs = trimEndMs,
+                sourceColorMetadata = mediaInfo.sourceColorMetadata,
+            )
+
+            saveUndoState("Add clip to part")
+            stateFlow.update { state ->
+                // Same free-range rule as preferredAudioTrackIndex, plus a
+                // locked track never receives the new clip.
+                val freeTrackIndex = state.tracks.withIndex()
+                    .filter { (_, track) -> track.type == trackType && !track.isLocked }
+                    .firstOrNull { (_, track) ->
+                        track.canFitClipRange(startMs, clip.timelineEndMs)
+                    }
+                    ?.index
+                val tracks = if (freeTrackIndex != null) {
+                    state.tracks.mapIndexed { index, candidate ->
+                        if (index == freeTrackIndex) {
+                            candidate.copy(clips = candidate.clips + clip)
+                        } else {
+                            candidate
+                        }
+                    }
+                } else {
+                    state.tracks + Track(
+                        type = trackType,
+                        index = state.tracks.size,
+                        clips = listOf(clip),
+                    )
+                }
+                recalculateDuration(state.copy(tracks = tracks))
+            }
+
+            rebuildPlayerTimeline()
+            saveProject()
+            onClipAdded?.invoke(clipId, uri)
+            onResult?.invoke(true, clip.timelineEndMs)
+        }
+    }
+
+    /**
      * Append a reviewed starter sequence as one document mutation. The media
      * reads happen before the undo snapshot so a failed decoder never leaves
      * an empty undo entry, and all successful clips share one undo action.
