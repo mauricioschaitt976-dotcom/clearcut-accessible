@@ -5,6 +5,9 @@ on:
     branches: [ master, main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,3 +27,20 @@ jobs:
         with:
           name: ClearCut-Accessible-debug
           path: app/build/outputs/apk/debug/*.apk
+      - name: Publicar APK arm64-v8a na prerelease teste-pt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="$(ls app/build/outputs/apk/debug/*arm64-v8a*.apk | head -n 1)"
+          test -n "$apk"
+          echo "Publicando $apk"
+          if gh release view teste-pt >/dev/null 2>&1; then
+            gh release edit teste-pt --prerelease --title "teste-pt"
+            gh release upload teste-pt "$apk" --clobber
+          else
+            gh release create teste-pt "$apk" --prerelease --title "teste-pt" --notes "APK arm64-v8a para teste."
+          fi
+          base="$(basename "$apk")"
+          gh release view teste-pt --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+            if [ "$asset" != "$base" ]; then gh release delete-asset teste-pt "$asset" --yes; fi
+          done
