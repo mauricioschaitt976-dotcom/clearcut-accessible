@@ -54,6 +54,7 @@ import com.novacut.editor.model.ImageOverlayType
 import com.novacut.editor.model.TextOverlay
 import com.novacut.editor.model.Track
 import com.novacut.editor.model.TrackType
+import com.novacut.editor.engine.segmentation.SegmentationModelState
 import com.novacut.editor.ui.theme.LocalClearCutColors
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -78,7 +79,7 @@ import kotlin.math.roundToLong
 private enum class AccessibleTimelineScreen {
     CATEGORIES, PART_CATEGORIES, PARTS, PART, TEXT, EFFECTS,
     CUT, CUT_CONFIRM, MODELS, OVERLAY, OVERLAY_ITEM,
-    CURVES, CAPTIONS, CAPTION_ITEM, INTENSITY
+    CURVES, CAPTIONS, CAPTION_ITEM, INTENSITY, BACKGROUND
 }
 
 private data class AccessiblePart(
@@ -301,6 +302,10 @@ fun AccessibleTimelinePanel(
     var newCaptionInput by remember { mutableStateOf("") }
     var pendingImportName by remember { mutableStateOf<String?>(null) }
     var pendingImportClipCount by remember { mutableIntStateOf(-1) }
+    var backgroundFromPart by remember { mutableStateOf(false) }
+    var wasProcessingBackground by remember { mutableStateOf(false) }
+    val segmentationState by viewModel.segmentationModelState
+        .collectAsStateWithLifecycle()
 
     fun spoken(ms: Long): String = formatAccessibleSpokenTime(context, ms)
 
@@ -351,6 +356,9 @@ fun AccessibleTimelinePanel(
             AccessibleTimelineScreen.CAPTIONS,
             AccessibleTimelineScreen.INTENSITY -> screen = AccessibleTimelineScreen.PART
             AccessibleTimelineScreen.CAPTION_ITEM -> screen = AccessibleTimelineScreen.CAPTIONS
+            AccessibleTimelineScreen.BACKGROUND -> screen =
+                if (backgroundFromPart) AccessibleTimelineScreen.PART
+                else AccessibleTimelineScreen.CATEGORIES
         }
     }
 
@@ -377,6 +385,23 @@ fun AccessibleTimelinePanel(
             ?: context.getString(R.string.accessible_video_name_fallback)
     }
     BackHandler { goBack() }
+
+    // Background removal runs in the AI delegate and reports by toast;
+    // mirror start/finish into the polite live region so TalkBack hears it.
+    val processingTool = state.aiProcessingTool
+    LaunchedEffect(processingTool) {
+        if (processingTool == "remove_bg" || processingTool == "bg_replace") {
+            wasProcessingBackground = true
+            announcement = context.getString(
+                R.string.accessible_background_processing
+            )
+        } else if (wasProcessingBackground && processingTool == null) {
+            wasProcessingBackground = false
+            announcement = context.getString(
+                R.string.accessible_background_done_check
+            )
+        }
+    }
 
     // Importar vídeo: storage picker, spoken file name, cancel and
     // success announced through the live region; failure also toasts
@@ -635,6 +660,8 @@ fun AccessibleTimelinePanel(
             stringResource(R.string.accessible_cat_captions)
         AccessibleTimelineScreen.INTENSITY ->
             stringResource(R.string.accessible_cat_color)
+        AccessibleTimelineScreen.BACKGROUND ->
+            stringResource(R.string.accessible_cat_background)
     }
 
     Surface(
@@ -704,6 +731,19 @@ fun AccessibleTimelinePanel(
                         AccessibleBigButton(
                             text = stringResource(R.string.accessible_cat_overlay),
                             onClick = { screen = AccessibleTimelineScreen.OVERLAY }
+                        )
+                        AccessibleBigButton(
+                            text = stringResource(R.string.accessible_cat_background),
+                            onClick = {
+                                if (ensureVideoPart() == null) {
+                                    announcement = context.getString(
+                                        R.string.accessible_choose_part_first
+                                    )
+                                } else {
+                                    backgroundFromPart = false
+                                    screen = AccessibleTimelineScreen.BACKGROUND
+                                }
+                            }
                         )
                         AccessibleBigButton(
                             text = stringResource(R.string.accessible_cat_curves),
@@ -913,6 +953,13 @@ fun AccessibleTimelinePanel(
                                         part.number, clip.timelineStartMs, clip.timelineEndMs
                                     )
                                     imageLauncher.launch(arrayOf("image/*"))
+                                }
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_part_background),
+                                onClick = {
+                                    backgroundFromPart = true
+                                    screen = AccessibleTimelineScreen.BACKGROUND
                                 }
                             )
                             AccessibleBigButton(
@@ -1255,10 +1302,12 @@ fun AccessibleTimelinePanel(
                                     )
                                 AccessibleBigButton(
                                     text = stringResource(
-                                        R.string.accessible_overlay_item,
+                                        R.string.accessible_overlay_item_full,
                                         index + 1, name,
                                         spoken(overlay.startTimeMs), spoken(overlay.endTimeMs),
-                                        (overlay.scale * 100f).roundToInt()
+                                        spoken(overlay.endTimeMs - overlay.startTimeMs),
+                                        (overlay.scale * 100f).roundToInt(),
+                                        (overlay.opacity * 100f).roundToInt()
                                     ),
                                     onClick = {
                                         selectedOverlayId = overlay.id
@@ -1286,6 +1335,19 @@ fun AccessibleTimelinePanel(
                                 color = semanticColors.text,
                                 style = MaterialTheme.typography.titleMedium
                             )
+                            Text(
+                                text = stringResource(
+                                    R.string.accessible_overlay_duration_info,
+                                    name,
+                                    spoken(overlay.startTimeMs),
+                                    spoken(overlay.endTimeMs),
+                                    spoken(overlay.endTimeMs - overlay.startTimeMs),
+                                    (overlay.scale * 100f).roundToInt(),
+                                    (overlay.opacity * 100f).roundToInt()
+                                ),
+                                color = semanticColors.subtext,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
                             var sizePercent by remember(overlay.id) {
                                 mutableFloatStateOf(overlay.scale * 100f)
                             }
@@ -1297,6 +1359,9 @@ fun AccessibleTimelinePanel(
                             }
                             var opacityPercent by remember(overlay.id) {
                                 mutableFloatStateOf(overlay.opacity * 100f)
+                            }
+                            var rotationDegrees by remember(overlay.id) {
+                                mutableFloatStateOf(overlay.rotation)
                             }
                             val sizeLabel = stringResource(
                                 R.string.accessible_overlay_size_slider
@@ -1386,6 +1451,91 @@ fun AccessibleTimelinePanel(
                                     )
                                 }
                             )
+                            val rotationLabel = stringResource(
+                                R.string.accessible_overlay_rotation_slider
+                            )
+                            AccessibleSlider(
+                                label = rotationLabel,
+                                valueText = stringResource(
+                                    R.string.accessible_overlay_rotation_set,
+                                    rotationDegrees.roundToInt()
+                                ),
+                                value = rotationDegrees,
+                                valueRange = -180f..180f,
+                                steps = 35,
+                                onValueChange = { rotationDegrees = it },
+                                onValueChangeFinished = {
+                                    viewModel.updateImageOverlay(
+                                        overlay.id, rotation = rotationDegrees
+                                    )
+                                    announcement = context.getString(
+                                        R.string.accessible_overlay_rotation_set,
+                                        rotationDegrees.roundToInt()
+                                    )
+                                }
+                            )
+                            fun shiftOverlayRange(startDeltaMs: Long, endDeltaMs: Long) {
+                                val newStart = overlay.startTimeMs + startDeltaMs
+                                val newEnd = overlay.endTimeMs + endDeltaMs
+                                if (newStart < 0L || newEnd - newStart < 1000L) {
+                                    announcement = context.getString(
+                                        R.string.accessible_overlay_range_blocked
+                                    )
+                                    return
+                                }
+                                viewModel.accessibleSetImageOverlayRange(
+                                    overlay.id, newStart, newEnd
+                                )
+                                announcement = context.getString(
+                                    R.string.accessible_overlay_range_set,
+                                    name, spoken(newStart), spoken(newEnd),
+                                    spoken(newEnd - newStart)
+                                )
+                            }
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    R.string.accessible_overlay_start_earlier
+                                ),
+                                onClick = { shiftOverlayRange(-1000L, 0L) },
+                                outlined = true
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    R.string.accessible_overlay_start_later
+                                ),
+                                onClick = { shiftOverlayRange(1000L, 0L) },
+                                outlined = true
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    R.string.accessible_overlay_end_earlier
+                                ),
+                                onClick = { shiftOverlayRange(0L, -1000L) },
+                                outlined = true
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    R.string.accessible_overlay_end_later
+                                ),
+                                onClick = { shiftOverlayRange(0L, 1000L) },
+                                outlined = true
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    R.string.accessible_overlay_center
+                                ),
+                                onClick = {
+                                    posX = 0f
+                                    posY = 0f
+                                    viewModel.updateImageOverlay(
+                                        overlay.id, positionX = 0f, positionY = 0f
+                                    )
+                                    announcement = context.getString(
+                                        R.string.accessible_overlay_centered
+                                    )
+                                },
+                                outlined = true
+                            )
                             AccessibleBigButton(
                                 text = stringResource(
                                     R.string.accessible_overlay_full_duration
@@ -1426,6 +1576,261 @@ fun AccessibleTimelinePanel(
                                     )
                                     screen = AccessibleTimelineScreen.OVERLAY
                                 },
+                                outlined = true
+                            )
+                        }
+                    }
+
+                    AccessibleTimelineScreen.BACKGROUND -> {
+                        val part = selectedPart
+                        if (part == null) {
+                            Text(
+                                text = stringResource(R.string.accessible_choose_part_first),
+                                color = semanticColors.text,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        } else {
+                            val clip = freshClip(part.clip.id)?.second ?: part.clip
+                            val clipName = clip.name?.takeIf { it.isNotBlank() }
+                                ?: accessibleDisplayName(context, clip.sourceUri)
+                                ?: stringResource(R.string.accessible_video_name_fallback)
+                            Text(
+                                text = stringResource(
+                                    R.string.accessible_background_intro,
+                                    part.number, clipName
+                                ),
+                                color = semanticColors.subtext,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            val bgEffect = clip.effects.firstOrNull {
+                                it.type == EffectType.BG_REMOVAL
+                            }
+                            val chromaEffect = clip.effects.firstOrNull {
+                                it.type == EffectType.CHROMA_KEY
+                            }
+                            Text(
+                                text = when {
+                                    bgEffect != null -> stringResource(
+                                        R.string.accessible_background_state_ai,
+                                        ((bgEffect.params["threshold"] ?: 0.5f) * 100f)
+                                            .roundToInt()
+                                    )
+                                    chromaEffect != null -> stringResource(
+                                        R.string.accessible_background_state_chroma
+                                    )
+                                    else -> stringResource(
+                                        R.string.accessible_background_state_none
+                                    )
+                                },
+                                color = semanticColors.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.semantics {
+                                    liveRegion = LiveRegionMode.Polite
+                                }
+                            )
+                            when (segmentationState) {
+                                SegmentationModelState.READY -> Text(
+                                    text = stringResource(
+                                        R.string.accessible_background_model_ready
+                                    ),
+                                    color = semanticColors.subtext,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                SegmentationModelState.DOWNLOADING -> Text(
+                                    text = stringResource(
+                                        R.string.accessible_background_model_downloading
+                                    ),
+                                    color = semanticColors.subtext,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.semantics {
+                                        liveRegion = LiveRegionMode.Polite
+                                    }
+                                )
+                                SegmentationModelState.ERROR -> {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.accessible_background_model_error
+                                        ),
+                                        color = semanticColors.text,
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                    AccessibleBigButton(
+                                        text = stringResource(
+                                            R.string.accessible_background_model_download
+                                        ),
+                                        onClick = {
+                                            viewModel.downloadSegmentationModel()
+                                            announcement = context.getString(
+                                                R.string.accessible_background_model_downloading
+                                            )
+                                        }
+                                    )
+                                }
+                                SegmentationModelState.NOT_DOWNLOADED -> {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.accessible_background_model_missing
+                                        ),
+                                        color = semanticColors.subtext,
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                    AccessibleBigButton(
+                                        text = stringResource(
+                                            R.string.accessible_background_model_download
+                                        ),
+                                        onClick = {
+                                            viewModel.downloadSegmentationModel()
+                                            announcement = context.getString(
+                                                R.string.accessible_background_model_downloading
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    R.string.accessible_background_remove
+                                ),
+                                onClick = {
+                                    viewModel.selectClip(clip.id, part.track.id)
+                                    announcement = context.getString(
+                                        R.string.accessible_background_processing
+                                    )
+                                    viewModel.runAiTool("remove_bg")
+                                }
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    R.string.accessible_background_replace
+                                ),
+                                onClick = {
+                                    viewModel.selectClip(clip.id, part.track.id)
+                                    announcement = context.getString(
+                                        R.string.accessible_background_processing
+                                    )
+                                    viewModel.runAiTool("bg_replace")
+                                }
+                            )
+                            if (bgEffect != null) {
+                                var thresholdPercent by remember(bgEffect.id) {
+                                    mutableFloatStateOf(
+                                        (bgEffect.params["threshold"] ?: 0.5f) * 100f
+                                    )
+                                }
+                                val thresholdLabel = stringResource(
+                                    R.string.accessible_background_threshold_slider
+                                )
+                                AccessibleSlider(
+                                    label = thresholdLabel,
+                                    valueText = stringResource(
+                                        R.string.accessible_slider_value_percent,
+                                        thresholdLabel, thresholdPercent.roundToInt()
+                                    ),
+                                    value = thresholdPercent,
+                                    valueRange = 10f..90f,
+                                    steps = 15,
+                                    onValueChange = { thresholdPercent = it },
+                                    onValueChangeFinished = {
+                                        viewModel.beginEffectAdjust()
+                                        viewModel.updateEffect(
+                                            clip.id, bgEffect.id,
+                                            bgEffect.params +
+                                                ("threshold" to thresholdPercent / 100f)
+                                        )
+                                        viewModel.endEffectAdjust()
+                                        announcement = context.getString(
+                                            R.string.accessible_slider_value_percent,
+                                            thresholdLabel, thresholdPercent.roundToInt()
+                                        )
+                                    }
+                                )
+                            }
+                            if (chromaEffect != null) {
+                                val chromaSliders = listOf(
+                                    Triple(
+                                        "similarity",
+                                        R.string.accessible_background_similarity_slider,
+                                        100f
+                                    ),
+                                    Triple(
+                                        "smoothness",
+                                        R.string.accessible_background_smoothness_slider,
+                                        50f
+                                    ),
+                                    Triple(
+                                        "spill",
+                                        R.string.accessible_background_spill_slider,
+                                        100f
+                                    )
+                                )
+                                chromaSliders.forEach { (param, labelRes, maxPercent) ->
+                                    var percent by remember(chromaEffect.id, param) {
+                                        mutableFloatStateOf(
+                                            (chromaEffect.params[param] ?: 0.1f) * 100f
+                                        )
+                                    }
+                                    val label = stringResource(labelRes)
+                                    AccessibleSlider(
+                                        label = label,
+                                        valueText = stringResource(
+                                            R.string.accessible_slider_value_percent,
+                                            label, percent.roundToInt()
+                                        ),
+                                        value = percent.coerceIn(0f, maxPercent),
+                                        valueRange = 0f..maxPercent,
+                                        steps = 19,
+                                        onValueChange = { percent = it },
+                                        onValueChangeFinished = {
+                                            viewModel.beginEffectAdjust()
+                                            viewModel.updateEffect(
+                                                clip.id, chromaEffect.id,
+                                                chromaEffect.params +
+                                                    (param to percent / 100f)
+                                            )
+                                            viewModel.endEffectAdjust()
+                                            announcement = context.getString(
+                                                R.string.accessible_slider_value_percent,
+                                                label, percent.roundToInt()
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                            if (bgEffect != null || chromaEffect != null) {
+                                AccessibleBigButton(
+                                    text = stringResource(
+                                        R.string.accessible_background_clear
+                                    ),
+                                    onClick = {
+                                        bgEffect?.let {
+                                            viewModel.removeEffect(clip.id, it.id)
+                                        }
+                                        chromaEffect?.let {
+                                            viewModel.removeEffect(clip.id, it.id)
+                                        }
+                                        announcement = context.getString(
+                                            R.string.accessible_background_cleared,
+                                            part.number
+                                        )
+                                    },
+                                    outlined = true
+                                )
+                            }
+                            AccessibleBigButton(
+                                text = stringResource(
+                                    if (rangePlayback?.clipId == clip.id) {
+                                        R.string.accessible_timeline_pause_part
+                                    } else {
+                                        R.string.accessible_timeline_play_part
+                                    },
+                                    part.number
+                                ),
+                                onClick = { togglePlayPart(part) },
+                                outlined = true
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_timeline_undo),
+                                onClick = { undoLastChange() },
                                 outlined = true
                             )
                         }
