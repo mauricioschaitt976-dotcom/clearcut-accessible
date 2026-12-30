@@ -34,8 +34,8 @@ android {
         applicationId = "com.novacut.editor.accessible"
         minSdk = 26
         targetSdk = 37
-        versionCode = 302
-        versionName = "3.82.1"
+        versionCode = 303
+        versionName = "3.83.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testBuildType = "qa"
 

@@ -1867,13 +1867,14 @@ class EditorViewModel @Inject constructor(
         type: ImageOverlayType = ImageOverlayType.IMAGE,
         startMs: Long,
         endMs: Long,
+        scale: Float = 1f,
         onResult: ((Boolean) -> Unit)? = null
     ) {
         viewModelScope.launch {
             when (val result = overlayAssetStore.importImageOverlay(uri, type)) {
                 is OverlayAssetImportResult.Imported -> {
                     val added = overlayDelegate.addImageOverlay(
-                        result.uri, result.type, startMs, endMs
+                        result.uri, result.type, startMs, endMs, scale
                     )
                     if (added) refreshMediaRelinkReports(openPanelOnProblems = false)
                     onResult?.invoke(added)
@@ -2012,6 +2013,229 @@ class EditorViewModel @Inject constructor(
             playbackCoordinator.pause()
             _state.update { it.copy(isPlaying = false, isPlaybackRequested = false) }
         }
+    }
+
+
+    /**
+     * Accessible timeline: ripple-delete exactly [startMs]..[endMs] (the
+     * natural-language cut, e.g. "5 segundos até 8 segundos") as ONE
+     * undoable change. Every clip overlapping the range is split at the
+     * boundaries, the middle pieces are removed and later clips close the
+     * gap. Returns false (changing nothing) when the range is invalid,
+     * touches a locked track, or nothing overlaps it.
+     */
+    fun accessibleCutRange(startMs: Long, endMs: Long): Boolean {
+        val state = _state.value
+        if (startMs < 0L || endMs <= startMs || startMs >= state.totalDurationMs) return false
+        val safeEndMs = endMs.coerceAtMost(state.totalDurationMs)
+        if (safeEndMs - startMs < 100L) return false
+        val overlapping = state.tracks.flatMap { track ->
+            track.clips.filter { it.timelineStartMs < safeEndMs && it.timelineEndMs > startMs }
+                .map { track to it }
+        }
+        if (overlapping.isEmpty()) return false
+        if (overlapping.any { (track, _) -> track.isLocked }) return false
+
+        saveUndoState("Accessible cut range")
+        // Split at both boundaries, latest boundary first and, within it,
+        // latest clip first, so earlier positions stay stable. Linked
+        // partners split together inside splitClipAt; re-read live state
+        // each time and skip clips a linked split already handled.
+        for (boundaryMs in listOf(safeEndMs, startMs)) {
+            val crossingIds = _state.value.tracks
+                .flatMap { it.clips }
+                .filter { it.timelineStartMs < boundaryMs && it.timelineEndMs > boundaryMs }
+                .sortedByDescending { it.timelineStartMs }
+                .map { it.id }
+            for (clipId in crossingIds) {
+                val clip = _state.value.tracks.flatMap { it.clips }
+                    .firstOrNull { it.id == clipId } ?: continue
+                if (clip.timelineStartMs < boundaryMs && clip.timelineEndMs > boundaryMs) {
+                    splitClipAt(clipId, boundaryMs)
+                }
+            }
+        }
+        val middleIds = _state.value.tracks.flatMap { track ->
+            track.clips.filter {
+                it.timelineStartMs >= startMs - 50L && it.timelineEndMs <= safeEndMs + 50L &&
+                    it.timelineStartMs < safeEndMs && it.timelineEndMs > startMs
+            }.map { it.id }
+        }.toSet()
+        if (middleIds.isEmpty()) return false
+        val expandedIds = expandTimelineEditClipIds(_state.value.tracks, middleIds)
+        _state.update { s ->
+            val markerRanges = listOf(startMs to safeEndMs)
+            val timebase = s.project.timelineTimebase
+            recalculateDuration(
+                s.copy(
+                    tracks = rippleDeleteClips(s.tracks, expandedIds, timebase),
+                    selectedClipId = null,
+                    selectedTrackId = null,
+                    selectedClipIds = emptySet(),
+                    waveforms = s.waveforms - expandedIds,
+                    trackedObjects = s.trackedObjects.filterNot {
+                        it.sourceClipId in expandedIds
+                    },
+                    timelineMarkers = s.timelineMarkers.mapNotNull { marker ->
+                        rippleTimelinePosition(marker.timeMs, markerRanges, timebase)
+                            ?.let { marker.copy(timeMs = it) }
+                    },
+                    chapterMarkers = s.chapterMarkers.mapNotNull { marker ->
+                        rippleTimelinePosition(marker.timeMs, markerRanges, timebase)
+                            ?.let { marker.copy(timeMs = it) }
+                    },
+                    beatMarkers = s.beatMarkers.mapNotNull { markerMs ->
+                        rippleTimelinePosition(markerMs, markerRanges, timebase)
+                    },
+                    // Overlays and texts fully inside the cut go with it;
+                    // later ones shift left with everything else.
+                    textOverlays = s.textOverlays.mapNotNull { overlay ->
+                        when {
+                            overlay.endTimeMs <= startMs -> overlay
+                            overlay.startTimeMs >= safeEndMs -> overlay.copy(
+                                startTimeMs = overlay.startTimeMs - (safeEndMs - startMs),
+                                endTimeMs = overlay.endTimeMs - (safeEndMs - startMs)
+                            )
+                            overlay.startTimeMs >= startMs && overlay.endTimeMs <= safeEndMs -> null
+                            else -> overlay.copy(
+                                endTimeMs = (overlay.endTimeMs - (safeEndMs - startMs))
+                                    .coerceAtLeast(overlay.startTimeMs + 100L)
+                            )
+                        }
+                    },
+                    imageOverlays = s.imageOverlays.mapNotNull { overlay ->
+                        when {
+                            overlay.endTimeMs <= startMs -> overlay
+                            overlay.startTimeMs >= safeEndMs -> overlay.copy(
+                                startTimeMs = overlay.startTimeMs - (safeEndMs - startMs),
+                                endTimeMs = overlay.endTimeMs - (safeEndMs - startMs)
+                            )
+                            overlay.startTimeMs >= startMs && overlay.endTimeMs <= safeEndMs -> null
+                            else -> overlay.copy(
+                                endTimeMs = (overlay.endTimeMs - (safeEndMs - startMs))
+                                    .coerceAtLeast(overlay.startTimeMs + 100L)
+                            )
+                        }
+                    }
+                )
+            )
+        }
+        seekTo(startMs.coerceAtMost(_state.value.totalDurationMs))
+        rebuildPlayerTimeline()
+        saveProject()
+        return true
+    }
+
+    /**
+     * Accessible timeline: speed curve from three spoken points (start,
+     * middle, end of the part), each a TalkBack slider value.
+     */
+    fun accessibleSetSpeedCurve(
+        clipId: String,
+        startSpeed: Float,
+        middleSpeed: Float,
+        endSpeed: Float
+    ) {
+        saveUndoState("Accessible speed curve")
+        _state.update { s ->
+            s.copy(tracks = s.tracks.map { track ->
+                track.copy(clips = track.clips.map { clip ->
+                    if (clip.id != clipId) clip else clip.copy(
+                        speedCurve = SpeedCurve(
+                            listOf(
+                                SpeedPoint(0f, startSpeed.coerceIn(0.1f, 4f)),
+                                SpeedPoint(0.5f, middleSpeed.coerceIn(0.1f, 4f)),
+                                SpeedPoint(1f, endSpeed.coerceIn(0.1f, 4f))
+                            )
+                        )
+                    )
+                })
+            })
+        }
+        _state.update { recalculateDuration(it) }
+        rebuildPlayerTimeline()
+        saveProject()
+    }
+
+    /** Accessible timeline: remove the speed curve, back to constant speed. */
+    fun accessibleClearSpeedCurve(clipId: String) {
+        saveUndoState("Accessible clear speed curve")
+        _state.update { s ->
+            s.copy(tracks = s.tracks.map { track ->
+                track.copy(clips = track.clips.map { clip ->
+                    if (clip.id == clipId) clip.copy(speedCurve = null) else clip
+                })
+            })
+        }
+        _state.update { recalculateDuration(it) }
+        rebuildPlayerTimeline()
+        saveProject()
+    }
+
+    /**
+     * Accessible timeline: master colour curve from three spoken points
+     * (shadows, midtones, highlights), each 0..1, preserving the rest of
+     * the clip's colour grade.
+     */
+    fun accessibleSetColorCurve(
+        clipId: String,
+        shadows: Float,
+        midtones: Float,
+        highlights: Float
+    ) {
+        saveUndoState("Accessible colour curve")
+        _state.update { s ->
+            s.copy(tracks = s.tracks.map { track ->
+                track.copy(clips = track.clips.map { clip ->
+                    if (clip.id != clipId) clip else {
+                        val grade = clip.colorGrade ?: ColorGrade()
+                        clip.copy(
+                            colorGrade = grade.copy(
+                                enabled = true,
+                                curves = grade.curves.copy(
+                                    master = listOf(
+                                        CurvePoint(0f, shadows.coerceIn(0f, 1f)),
+                                        CurvePoint(0.5f, midtones.coerceIn(0f, 1f)),
+                                        CurvePoint(1f, highlights.coerceIn(0f, 1f))
+                                    )
+                                )
+                            )
+                        )
+                    }
+                })
+            })
+        }
+        rebuildPlayerTimeline()
+        saveProject()
+    }
+
+    /** Accessible timeline: remove the colour grade from a part. */
+    fun accessibleClearColorGrade(clipId: String) {
+        saveUndoState("Accessible clear colour grade")
+        _state.update { s ->
+            s.copy(tracks = s.tracks.map { track ->
+                track.copy(clips = track.clips.map { clip ->
+                    if (clip.id == clipId) clip.copy(colorGrade = null) else clip
+                })
+            })
+        }
+        rebuildPlayerTimeline()
+        saveProject()
+    }
+
+
+    /** Accessible timeline: stretch/shrink an image overlay to an exact range. */
+    fun accessibleSetImageOverlayRange(id: String, startMs: Long, endMs: Long) {
+        if (startMs < 0L || endMs <= startMs) return
+        saveUndoState("Accessible overlay range")
+        _state.update { s ->
+            s.copy(imageOverlays = s.imageOverlays.map { overlay ->
+                if (overlay.id == id) overlay.copy(startTimeMs = startMs, endTimeMs = endMs)
+                else overlay
+            })
+        }
+        rebuildPlayerTimeline()
+        saveProject()
     }
 
     fun togglePlayPause() = togglePlayback()

@@ -85,7 +85,8 @@ class OverlayDelegate(
         uri: Uri,
         type: ImageOverlayType = ImageOverlayType.IMAGE,
         startMs: Long,
-        endMs: Long
+        endMs: Long,
+        scale: Float = 1f
     ): Boolean {
         if (startMs < 0L || startMs >= endMs) {
             showToast(appContext.getString(R.string.overlay_invalid_duration_toast))
@@ -96,6 +97,9 @@ class OverlayDelegate(
             sourceUri = uri,
             startTimeMs = startMs,
             endTimeMs = endMs,
+            // Accessible timeline: scale 1 fills the frame width, so a photo
+            // added to a part covers the whole part instead of a thumbnail.
+            scale = scale.coerceIn(0.05f, 2f),
             type = type
         )
         stateFlow.update { it.copy(imageOverlays = it.imageOverlays + overlay) }
