@@ -1,5 +1,7 @@
 package com.novacut.editor.ui.projects
 
+import android.content.Intent
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -114,6 +116,39 @@ fun ProjectListScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.importTemplate(uri)
+        }
+    }
+    val context = LocalContext.current
+    val importNoneMessage = stringResource(R.string.accessible_import_none)
+    // Importar vídeo para editar: system storage picker, spoken name,
+    // cancel/error announced, success opens the editor with the video inside.
+    val videoImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) {
+            viewModel.showAccessibleMessage(importNoneMessage)
+        } else {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // The import copies the file into managed storage.
+            }
+            val name = runCatching {
+                context.contentResolver.query(
+                    uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: "video"
+            viewModel.showAccessibleMessage(
+                context.getString(R.string.accessible_importing_video, name)
+            )
+            showTemplateSheet = false
+            viewModel.createProjectFromImport(uri) { projectId ->
+                onProjectSelected(projectId)
+            }
         }
     }
     val crashReportLauncher = rememberLauncherForActivityResult(
@@ -534,6 +569,7 @@ fun ProjectListScreen(
                 },
                 onShareTemplate = viewModel::shareTemplate,
                 onImportTemplate = importTemplate,
+                onImportVideo = { videoImportLauncher.launch(arrayOf("video/*")) },
                 onDeleteUserTemplate = viewModel::deleteUserTemplate,
                 userTemplates = userTemplates,
                 onDismiss = { showTemplateSheet = false },

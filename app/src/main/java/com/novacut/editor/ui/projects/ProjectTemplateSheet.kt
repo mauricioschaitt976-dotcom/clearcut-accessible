@@ -1,5 +1,6 @@
 package com.novacut.editor.ui.projects
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,10 +19,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,7 +120,14 @@ val projectTemplates = listOf(
     )
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Novo Projeto, TalkBack-first: a clear vertical list of large buttons.
+ * First "Importar vídeo para editar" (opens storage, creates the project
+ * with the video inside), then one large button per template category,
+ * then saved templates, import-template and a clear Back button.
+ * Focus lands on the import button when the sheet opens, Back closes it,
+ * and nothing is a grid or an expandable section.
+ */
 @Composable
 fun ProjectTemplateSheet(
     onTemplateSelected: (ProjectTemplateUI, String) -> Unit,
@@ -127,8 +138,15 @@ fun ProjectTemplateSheet(
     onShareTemplate: (String) -> Unit = {},
     onImportTemplate: () -> Unit = {},
     userTemplates: List<UserTemplate> = emptyList(),
+    onImportVideo: () -> Unit = {},
 ) {
     var pendingDeleteTemplate by remember { mutableStateOf<UserTemplate?>(null) }
+    val importFocus = remember { FocusRequester() }
+    BackHandler { onDismiss() }
+    LaunchedEffect(Unit) {
+        // TalkBack starts on the first action, never on a silent surface.
+        runCatching { importFocus.requestFocus() }
+    }
 
     Column(
         modifier = modifier
@@ -138,185 +156,136 @@ fun ProjectTemplateSheet(
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .background(LocalClearCutColors.current.panel, RoundedCornerShape(topStart = Radius.xxl, topEnd = Radius.xxl))
-            .padding(horizontal = Spacing.lg, vertical = 14.dp)
+            .padding(horizontal = Spacing.lg, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .width(36.dp)
-                .height(3.dp)
-                .clip(RoundedCornerShape(Radius.sm))
-                .background(LocalClearCutColors.current.surfaceHigh.copy(alpha = 0.55f))
-        )
-
-        Spacer(Modifier.height(14.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    stringResource(R.string.template_new_project),
-                    color = LocalClearCutColors.current.text,
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    stringResource(R.string.template_headline),
-                    color = ClearCutAccents.Rosewater,
-                    style = MaterialTheme.typography.headlineMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            ClearCutChromeIconButton(
-                icon = Icons.Default.Close,
-                contentDescription = stringResource(R.string.close),
-                onClick = onDismiss
-            )
-        }
-
-        Spacer(Modifier.height(6.dp))
         Text(
-            stringResource(R.string.template_subtitle),
+            stringResource(R.string.template_new_project),
+            color = LocalClearCutColors.current.text,
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.semantics { heading() }
+        )
+        Text(
+            stringResource(R.string.accessible_new_project_intro),
             color = LocalClearCutColors.current.subtext,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis
+            style = MaterialTheme.typography.bodyLarge
         )
 
-        Spacer(Modifier.height(12.dp))
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ClearCutMetricPill(
-                text = stringResource(R.string.projects_templates_count, projectTemplates.size),
-                accent = ClearCutAccents.Mauve,
-                icon = Icons.Default.DashboardCustomize
-            )
-            if (userTemplates.isNotEmpty()) {
-                ClearCutMetricPill(
-                    text = stringResource(R.string.template_saved_count, userTemplates.size),
-                    accent = ClearCutAccents.Sapphire,
-                    icon = Icons.Default.BookmarkAdded
-                )
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        Surface(
-            onClick = onImportTemplate,
-            modifier = Modifier.fillMaxWidth(),
-            color = LocalClearCutColors.current.panelHighest,
-            shape = RoundedCornerShape(Radius.xl),
-            border = androidx.compose.foundation.BorderStroke(1.dp, LocalClearCutColors.current.cardStrokeStrong)
-        ) {
-            Row(
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 76.dp)
-                    .padding(horizontal = Spacing.lg, vertical = Spacing.lg),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(Radius.md))
-                        .background(ClearCutAccents.Sapphire.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.FileOpen,
-                        contentDescription = null,
-                        tint = ClearCutAccents.Sapphire,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Spacer(Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.template_import),
-                        color = LocalClearCutColors.current.text,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        stringResource(R.string.template_import_description),
-                        color = LocalClearCutColors.current.subtext,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        TemplateSectionHeader(
-            title = stringResource(R.string.template_built_in_section),
-            description = stringResource(R.string.template_built_in_description)
-        )
-
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 168.dp),
+        Button(
+            onClick = onImportVideo,
             modifier = Modifier
-                .testTag(ClearCutTestTags.TEMPLATE_GRID)
                 .fillMaxWidth()
-                .heightIn(max = if (userTemplates.isEmpty()) 460.dp else 320.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .heightIn(min = 72.dp)
+                .focusRequester(importFocus)
         ) {
-            items(projectTemplates, key = { it.id }) { template ->
-                ProjectTemplateCard(
-                    template = template,
-                    onClick = { templateName -> onTemplateSelected(template, templateName) }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    stringResource(R.string.accessible_import_video),
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Text(
+                    stringResource(R.string.accessible_import_video_desc),
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
         }
 
-        // User templates section
-        if (userTemplates.isNotEmpty()) {
-            Spacer(Modifier.height(14.dp))
-            TemplateSectionHeader(
-                title = stringResource(R.string.template_my_templates),
-                description = stringResource(R.string.template_my_templates_description)
-            )
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 168.dp),
+        Text(
+            stringResource(R.string.accessible_new_project_models),
+            color = LocalClearCutColors.current.text,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.semantics { heading() }
+        )
+        projectTemplates.forEach { template ->
+            val templateName = stringResource(template.nameResId)
+            val description = stringResource(template.descriptionResId)
+            OutlinedButton(
+                onClick = { onTemplateSelected(template, templateName) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 240.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .heightIn(min = 64.dp)
+                    .then(
+                        if (template.id == "blank") Modifier.testTag(ClearCutTestTags.TEMPLATE_BLANK) else Modifier
+                    )
+                    .semantics {
+                        contentDescription = ""
+                    }
             ) {
-                items(userTemplates, key = { it.id }) { ut ->
-                    UserTemplateCard(
-                        template = ut,
-                        onClick = { onUserTemplateSelected(ut) },
-                        onDelete = { pendingDeleteTemplate = ut },
-                        onShare = { onShareTemplate(ut.id) }
+                Text(
+                    text = stringResource(
+                        R.string.accessible_template_button,
+                        templateName, template.aspectRatio.label, description
+                    ),
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+        }
+
+        if (userTemplates.isNotEmpty()) {
+            Text(
+                stringResource(R.string.template_my_templates),
+                color = LocalClearCutColors.current.text,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() }
+            )
+            userTemplates.forEach { ut ->
+                OutlinedButton(
+                    onClick = { onUserTemplateSelected(ut) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp)
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.template_user_card_cd, ut.name, ut.aspectRatio.label
+                        ),
+                        style = MaterialTheme.typography.titleMedium
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onShareTemplate(ut.id) },
+                        modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+                    ) {
+                        Text(stringResource(R.string.template_share_cd_format, ut.name))
+                    }
+                    OutlinedButton(
+                        onClick = { pendingDeleteTemplate = ut },
+                        modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+                    ) {
+                        Text(stringResource(R.string.template_delete_cd_format, ut.name))
+                    }
+                }
             }
-        } else {
-            Spacer(Modifier.height(14.dp))
-            TemplateSectionHeader(
-                title = stringResource(R.string.template_my_templates),
-                description = stringResource(R.string.template_my_templates_description)
-            )
-            EmptyTemplateStateCard()
         }
+
+        OutlinedButton(
+            onClick = onImportTemplate,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+        ) {
+            Text(
+                stringResource(R.string.template_import),
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
+
+        Button(
+            onClick = onDismiss,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+        ) {
+            Text(
+                stringResource(R.string.accessible_new_project_back),
+                style = MaterialTheme.typography.titleLarge
+            )
+        }
+        Spacer(Modifier.height(12.dp))
     }
 
     pendingDeleteTemplate?.let { template ->
@@ -328,264 +297,6 @@ fun ProjectTemplateSheet(
                 onDeleteUserTemplate(template.id)
             }
         )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun UserTemplateCard(
-    template: UserTemplate,
-    onClick: () -> Unit,
-    onDelete: () -> Unit,
-    onShare: () -> Unit = {}
-) {
-    val templateDescription = stringResource(
-        R.string.template_user_card_cd,
-        template.name,
-        template.aspectRatio.label
-    )
-
-    Column(
-        modifier = Modifier
-            .height(176.dp)
-            .clip(RoundedCornerShape(Radius.xl))
-            .background(LocalClearCutColors.current.panelHighest)
-            .border(1.dp, LocalClearCutColors.current.cardStrokeStrong, RoundedCornerShape(Radius.xl))
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = templateDescription }
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(74.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(ClearCutAccents.Mauve.copy(alpha = 0.24f), Color.Transparent)
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.Bookmark,
-                null,
-                tint = ClearCutAccents.Mauve,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    template.name,
-                    color = LocalClearCutColors.current.text,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TemplateActionButton(
-                        icon = Icons.Default.Share,
-                        contentDescription = stringResource(R.string.template_share_cd_format, template.name),
-                        tint = ClearCutAccents.Blue,
-                        onClick = onShare
-                    )
-                    TemplateActionButton(
-                        icon = Icons.Default.Delete,
-                        contentDescription = stringResource(R.string.template_delete_cd_format, template.name),
-                        tint = ClearCutAccents.Red,
-                        onClick = onDelete
-                    )
-                }
-            }
-            Text(
-                if (template.textOverlayCount > 0) stringResource(R.string.template_tracks_texts_format, template.trackTypes.size, template.textOverlayCount)
-                else stringResource(R.string.template_tracks_format, template.trackTypes.size),
-                color = LocalClearCutColors.current.subtext,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                TemplateBadge(text = template.aspectRatio.label, accent = ClearCutAccents.Mauve)
-                if (template.compatibility.slotCount > 0) {
-                    TemplateBadge(
-                        text = stringResource(R.string.template_slots_format, template.compatibility.slotCount),
-                        accent = ClearCutAccents.Sapphire
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ProjectTemplateCard(
-    template: ProjectTemplateUI,
-    onClick: (String) -> Unit
-) {
-    val templateName = stringResource(template.nameResId)
-    val category = formatCategory(template.category)
-    val templateDescription = stringResource(
-        R.string.template_builtin_card_cd,
-        templateName,
-        category,
-        template.aspectRatio.label
-    )
-
-    Column(
-        modifier = Modifier
-            .height(184.dp)
-            .clip(RoundedCornerShape(Radius.xl))
-            .background(LocalClearCutColors.current.panelHighest)
-            .border(1.dp, LocalClearCutColors.current.cardStrokeStrong, RoundedCornerShape(Radius.xl))
-            .then(
-                if (template.id == "blank") Modifier.testTag(ClearCutTestTags.TEMPLATE_BLANK) else Modifier
-            )
-            .clickable(role = Role.Button, onClick = { onClick(templateName) })
-            .semantics { contentDescription = templateDescription }
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(86.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(template.accentColor.copy(alpha = 0.3f), Color.Transparent)
-                    )
-                ),
-            contentAlignment = Alignment.TopStart
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(Radius.md))
-                        .background(LocalClearCutColors.current.canvas.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        template.icon,
-                        null,
-                        tint = template.accentColor,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Text(
-                    template.aspectRatio.label,
-                    color = template.accentColor,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier
-                        .background(LocalClearCutColors.current.canvas.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text(
-                    templateName,
-                    color = LocalClearCutColors.current.text,
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    stringResource(template.descriptionResId),
-                    color = LocalClearCutColors.current.subtext,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                TemplateBadge(text = category, accent = template.accentColor)
-                TemplateBadge(text = stringResource(template.suggestedDurationResId), accent = LocalClearCutColors.current.subtext)
-                TemplateBadge(text = stringResource(R.string.template_tracks_format, template.tracks.size), accent = LocalClearCutColors.current.subtext)
-            }
-        }
-    }
-}
-
-@Composable
-private fun TemplateBadge(
-    text: String,
-    accent: Color
-) {
-    Surface(
-        color = accent.copy(alpha = 0.10f),
-        shape = RoundedCornerShape(Radius.sm),
-        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.18f))
-    ) {
-        Text(
-            text = text,
-            color = accent,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-    }
-}
-
-@Composable
-private fun TemplateSectionHeader(
-    title: String,
-    description: String
-) {
-    ClearCutSectionHeader(
-        title = title,
-        description = description
-    )
-    Spacer(Modifier.height(8.dp))
-}
-
-@Composable
-private fun EmptyTemplateStateCard() {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = LocalClearCutColors.current.panelHighest,
-        shape = RoundedCornerShape(Radius.xl),
-        border = androidx.compose.foundation.BorderStroke(1.dp, LocalClearCutColors.current.cardStrokeStrong)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.template_saved_empty_title),
-                color = LocalClearCutColors.current.text,
-                style = MaterialTheme.typography.titleSmall
-            )
-            Text(
-                text = stringResource(R.string.template_saved_empty_body),
-                color = LocalClearCutColors.current.subtext,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
     }
 }
 
@@ -636,29 +347,4 @@ private fun DeleteUserTemplateDialog(
         textContentColor = LocalClearCutColors.current.subtext,
         shape = RoundedCornerShape(Radius.xxl)
     )
-}
-
-@Composable
-private fun TemplateActionButton(
-    icon: ImageVector,
-    contentDescription: String,
-    tint: Color,
-    onClick: () -> Unit
-) {
-    ClearCutChromeIconButton(
-        icon = icon,
-        contentDescription = contentDescription,
-        onClick = onClick,
-        tint = tint,
-        containerColor = tint.copy(alpha = 0.12f),
-        borderColor = tint.copy(alpha = 0.18f),
-        shape = RoundedCornerShape(Radius.md)
-    )
-}
-
-private fun formatCategory(category: TemplateCategory): String {
-    return category.name
-        .replace('_', ' ')
-        .lowercase()
-        .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
 }

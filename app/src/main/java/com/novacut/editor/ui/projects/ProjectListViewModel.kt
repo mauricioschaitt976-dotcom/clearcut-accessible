@@ -1089,6 +1089,9 @@ class ProjectListViewModel @Inject constructor(
         }
     }
 
+    /** Spoken status for the accessible new-project / import flow. */
+    fun showAccessibleMessage(message: String) = showToast(message)
+
     private fun showToast(message: String, restoreTemplate: RestorableTemplate? = null) {
         toastDismissJob?.cancel()
         _restorableTemplate.value = restoreTemplate

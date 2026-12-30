@@ -3778,6 +3778,17 @@
     <string name="accessible_timeline_part_intro">What do you want to do with this part?</string>
     <string name="accessible_timeline_track_locked">This part is on a locked track, so it cannot be changed here.</string>
     <string name="accessible_cat_parts">Video parts</string>
+    <string name="accessible_new_project_intro">Choose how to start. The first button imports a video from the phone and opens it ready to edit. Then come the templates, one large button for each template. At the end there is the Back button.</string>
+    <string name="accessible_import_video">Import video to edit</string>
+    <string name="accessible_import_video_desc">Pick a video from storage. The new project opens with that video inside, ready to edit.</string>
+    <string name="accessible_new_project_models">Start from a template</string>
+    <string name="accessible_new_project_back">Back, close new project</string>
+    <string name="accessible_template_button">Template %1$s, size %2$s. %3$s</string>
+    <string name="accessible_import_none">No video chosen. Nothing was imported and you are still where you were.</string>
+    <string name="accessible_importing_video">Importing video %1$s. Please wait.</string>
+    <string name="accessible_import_video_added">Video %1$s imported and added to the project. It is already on the timeline, under Video parts.</string>
+    <string name="accessible_import_video_failed">That video could not be imported. Try another video file.</string>
+    <string name="accessible_cat_import_video">Import video</string>
     <string name="accessible_cat_cut">Cut by writing the stretch</string>
     <string name="accessible_cat_models">Video size templates</string>
     <string name="accessible_cat_overlay">Image overlaid on the whole video</string>

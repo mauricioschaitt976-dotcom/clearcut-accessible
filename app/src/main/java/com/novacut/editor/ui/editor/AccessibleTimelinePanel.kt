@@ -25,6 +25,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -298,6 +299,8 @@ fun AccessibleTimelinePanel(
     var selectedCaptionId by remember { mutableStateOf<String?>(null) }
     var captionInput by remember { mutableStateOf("") }
     var newCaptionInput by remember { mutableStateOf("") }
+    var pendingImportName by remember { mutableStateOf<String?>(null) }
+    var pendingImportClipCount by remember { mutableIntStateOf(-1) }
 
     fun spoken(ms: Long): String = formatAccessibleSpokenTime(context, ms)
 
@@ -375,6 +378,44 @@ fun AccessibleTimelinePanel(
     }
     BackHandler { goBack() }
 
+    // Importar vídeo: storage picker, spoken file name, cancel and
+    // success announced through the live region; failure also toasts
+    // from the delegate, and the pending name is cleared either way.
+    val videoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) {
+            announcement = context.getString(R.string.accessible_import_none)
+        } else {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+            }
+            val name = accessibleDisplayName(context, uri)
+                ?: context.getString(R.string.accessible_video_name_fallback)
+            pendingImportName = name
+            pendingImportClipCount =
+                viewModel.state.value.tracks.sumOf { it.clips.size }
+            announcement = context.getString(R.string.accessible_importing_video, name)
+            viewModel.addClipToTrack(uri, TrackType.VIDEO)
+        }
+    }
+    val totalClipCount = state.tracks.sumOf { it.clips.size }
+    LaunchedEffect(totalClipCount, pendingImportName) {
+        val name = pendingImportName
+        if (name != null && pendingImportClipCount >= 0 &&
+            totalClipCount > pendingImportClipCount
+        ) {
+            announcement = context.getString(
+                R.string.accessible_import_video_added, name
+            )
+            pendingImportName = null
+            pendingImportClipCount = -1
+        }
+    }
+
     val imageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -382,7 +423,9 @@ fun AccessibleTimelinePanel(
         val wholeVideo = pendingOverlayWholeVideo
         pendingImageRange = null
         pendingOverlayWholeVideo = false
-        if (uri != null && wholeVideo) {
+        if (uri == null) {
+            announcement = context.getString(R.string.accessible_import_none)
+        } else if (wholeVideo) {
             try {
                 context.contentResolver.takePersistableUriPermission(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -435,7 +478,9 @@ fun AccessibleTimelinePanel(
     ) { uri ->
         val pending = pendingAudioRange
         pendingAudioRange = null
-        if (uri != null && pending != null) {
+        if (uri == null) {
+            announcement = context.getString(R.string.accessible_import_none)
+        } else if (pending != null) {
             try {
                 context.contentResolver.takePersistableUriPermission(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -641,6 +686,10 @@ fun AccessibleTimelinePanel(
                             style = MaterialTheme.typography.bodyLarge
                         )
                         AccessibleBigButton(
+                            text = stringResource(R.string.accessible_import_video),
+                            onClick = { videoLauncher.launch(arrayOf("video/*")) }
+                        )
+                        AccessibleBigButton(
                             text = stringResource(R.string.accessible_cat_parts),
                             onClick = { screen = AccessibleTimelineScreen.PART_CATEGORIES }
                         )
@@ -705,6 +754,10 @@ fun AccessibleTimelinePanel(
                                 text = stringResource(R.string.accessible_timeline_empty),
                                 color = semanticColors.text,
                                 style = MaterialTheme.typography.bodyLarge
+                            )
+                            AccessibleBigButton(
+                                text = stringResource(R.string.accessible_import_video),
+                                onClick = { videoLauncher.launch(arrayOf("video/*")) }
                             )
                         } else {
                             categoriesWithParts.forEach { type ->

@@ -3778,6 +3778,17 @@
     <string name="accessible_timeline_part_intro">O que tu queres fazer nesta parte?</string>
     <string name="accessible_timeline_track_locked">Esta parte está numa trilha bloqueada, então não dá para mudar por aqui.</string>
     <string name="accessible_cat_parts">Partes do vídeo</string>
+    <string name="accessible_new_project_intro">Escolhe como começar. O primeiro botão importa um vídeo do celular e já abre ele para editar. Depois vêm os modelos, um botão grande para cada modelo. No fim há o botão Voltar.</string>
+    <string name="accessible_import_video">Importar vídeo para editar</string>
+    <string name="accessible_import_video_desc">Escolhe um vídeo do armazenamento. O projeto novo abre com esse vídeo dentro, pronto para editar.</string>
+    <string name="accessible_new_project_models">Começar de um modelo</string>
+    <string name="accessible_new_project_back">Voltar, fechar novo projeto</string>
+    <string name="accessible_template_button">Modelo %1$s, tamanho %2$s. %3$s</string>
+    <string name="accessible_import_none">Nenhum vídeo escolhido. Nada foi importado e tu continuas onde estavas.</string>
+    <string name="accessible_importing_video">Importando o vídeo %1$s. Espera um pouco.</string>
+    <string name="accessible_import_video_added">Vídeo %1$s importado e adicionado ao projeto. Ele já está na linha do tempo, em Partes do vídeo.</string>
+    <string name="accessible_import_video_failed">Não deu para importar esse vídeo. Tenta outro arquivo de vídeo.</string>
+    <string name="accessible_cat_import_video">Importar vídeo</string>
     <string name="accessible_cat_cut">Corte escrevendo o trecho</string>
     <string name="accessible_cat_models">Modelos de tamanho do vídeo</string>
     <string name="accessible_cat_overlay">Imagem sobreposta ao vídeo inteiro</string>

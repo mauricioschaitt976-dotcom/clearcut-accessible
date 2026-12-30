@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.Intent
+import android.provider.OpenableColumns
 import android.net.Uri
 import com.novacut.editor.engine.AppLog
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -197,6 +198,34 @@ fun EditorScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.addImageOverlay(uri, com.novacut.editor.model.ImageOverlayType.STICKER)
+        }
+    }
+    // Importar vídeo para editar: clear storage picker from the editor
+    // entry, spoken file name, cancel announced, never a silent screen.
+    val importNoneMessage = stringResource(R.string.accessible_import_none)
+    val videoImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) {
+            viewModel.showToast(importNoneMessage)
+        } else {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+            }
+            val name = runCatching {
+                context.contentResolver.query(
+                    uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: "video"
+            viewModel.showToast(
+                context.getString(R.string.accessible_importing_video, name)
+            )
+            viewModel.addClipToTrack(uri, TrackType.VIDEO)
         }
     }
     val exportNotificationPrefs = remember(context) {
@@ -1122,6 +1151,18 @@ fun EditorScreen(
                 ) {
                 // Accessible timeline in blocks: TalkBack-first alternative
                 // to the visual timeline canvas below.
+                Button(
+                    onClick = { videoImportLauncher.launch(arrayOf("video/*")) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.accessible_import_video),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
                 Button(
                     onClick = { showAccessibleTimeline = true },
                     modifier = Modifier
